@@ -20,12 +20,12 @@
  ******************************************************************************/
 package massbank.cli;
 
+import massbank.AbstractRecord;
+import massbank.DeprecatedRecord;
 import massbank.ProjectPropertiesLoader;
-import massbank.Record;
 import massbank.RecordParser;
 import massbank.RecordParserDefinition;
 import org.apache.commons.cli.*;
-import org.apache.commons.configuration2.ex.ConfigurationException;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -37,7 +37,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.sql.SQLException;
 import java.util.AbstractMap.SimpleEntry;
 import java.util.*;
 import java.util.regex.Matcher;
@@ -55,7 +54,7 @@ import java.util.stream.Stream;
  * --legacy   : less strict mode for legacy records with minor problems.
  *
  * Example:
- * Validator --db records/
+ * Validator records/
  *
  * @author rmeier
  * @version 04-12-2024
@@ -63,10 +62,8 @@ import java.util.stream.Stream;
 public class Validator {
     private static final Logger logger = LogManager.getLogger(Validator.class);
 	private static final Pattern nonStandardCharsPattern = Pattern.compile("[\\w\\n\\-\\[\\].\"\\\\ ;:–=+,|(){}/$%@'°!?#`^*&<>µáćÉéóäöü©]+");
-	private static RecordParser recordparser;
 
-
-	public static void main(String[] arguments) throws SQLException, ConfigurationException {
+	public static void main(String[] arguments) {
 		// load version and print
 		Properties properties = ProjectPropertiesLoader.loadProperties();
 		System.out.println("Validator version: " + properties.getProperty("version"));
@@ -90,23 +87,18 @@ public class Validator {
 		config.add("validate");
 		if (cmd.hasOption("legacy")) config.add("legacy");
 		//if (cmd.hasOption("online")) config.add("online");
-		recordparser = new RecordParser(config);
+		RecordParser parser = new RecordParser(config);
 
 		List<String> accessions = recordFiles.parallelStream()
-			.map(Validator::readFile)
-			.filter(Objects::nonNull)
-			.map(Validator::parseRecord)
-			.filter(Objects::nonNull)
-			.peek(Validator::checkNonStandardChars)
-			.map(Validator::validateSerialization)
+			.map(file -> validateFile(file, parser))
 			.filter(Objects::nonNull)
 			.toList();
 
-		accessions = checkDuplicates(accessions);
-
-		// return 1 if there were errors
-		if (recordFiles.size() != accessions.size()) System.exit(1);
-		else System.exit(0);
+		int uniqueAccessions = checkDuplicates(accessions).size();
+		System.out.printf("Validation complete: %d files, %d passed, %d failed, %d duplicate accession occurrences.%n",
+			recordFiles.size(), accessions.size(), recordFiles.size() - accessions.size(),
+			accessions.size() - uniqueAccessions);
+		System.exit(recordFiles.size() == uniqueAccessions ? 0 : 1);
 	}
 
 	/**
@@ -190,7 +182,7 @@ public class Validator {
 	 * @param result class containing the file path and the record file content
 	 */
 	private static void checkNonStandardChars(ParseResult result) {
-		if (result.record.isDeprecated()) return;
+		if (result.record instanceof DeprecatedRecord) return;
 		Matcher m = nonStandardCharsPattern.matcher(result.content);
 		if (m.find()) {
 			int position = m.end();
@@ -214,40 +206,32 @@ public class Validator {
 		}
 	}
 
-	/**
-	 * Parses the record string using the record parser.
-	 *
-	 * @param recordString the entry containing the file path and its content
-	 * @return a SimpleEntry containing the original entry and the parsed record, or null if parsing fails
-	 */
-	public static ParseResult parseRecord(SimpleEntry<Path, String> recordString) {
-		Result res = recordparser.parse(recordString.getValue());
-		if (res.isFailure()) {
-			logParseError(recordString, res);
+	private static String validateFile(Path file, RecordParser parser) {
+		SimpleEntry<Path, String> input = readFile(file);
+		if (input == null) return null;
+		try {
+			AbstractRecord record = parseRecord(input, parser);
+			if (record == null) return null;
+			ParseResult result = new ParseResult(file, input.getValue(), record);
+			checkNonStandardChars(result);
+			return validateSerialization(result);
+		} catch (RuntimeException e) {
+			logger.error("Unexpected validation error in file {}.", file, e);
 			return null;
-		} else {
-			Record record = res.get();
-			String accession = record.ACCESSION();
-			if (!accession.equals(FilenameUtils.getBaseName(recordString.getKey().toString()))) {
-				logger.error("Error in {}.", recordString.getKey().toString());
-				logger.error("ACCESSION {} does not match filename '{}'", record.ACCESSION(), recordString.getKey().toString());
-				return null;
-			}
-			return new ParseResult(recordString.getKey(), recordString.getValue(), record);
 		}
 	}
 
-	public static Record parseRecord(SimpleEntry<Path, String> recordString, RecordParser recordparser) {
+	public static AbstractRecord parseRecord(SimpleEntry<Path, String> recordString, RecordParser recordparser) {
 		Result res = recordparser.parse(recordString.getValue());
 		if (res.isFailure()) {
 			logParseError(recordString, res);
 			return null;
 		} else {
-			Record record = res.get();
-			String accession = record.ACCESSION();
+			AbstractRecord record = res.get();
+			String accession = record.getAccession();
 			if (!accession.equals(FilenameUtils.getBaseName(recordString.getKey().toString()))) {
 				logger.error("Error in {}.", recordString.getKey().toString());
-				logger.error("ACCESSION {} does not match filename '{}'", record.ACCESSION(), recordString.getKey().toString());
+				logger.error("ACCESSION {} does not match filename '{}'", record.getAccession(), recordString.getKey().toString());
 				return null;
 			}
 			return record;
@@ -261,7 +245,7 @@ public class Validator {
 	 * @param res          the result of the parsing
 	 */
 	private static void logParseError(SimpleEntry<Path, String> recordString, Result res) {
-		logger.error(res.getMessage());
+		logger.error("Error in file {}: {}", recordString.getKey(), res.getMessage());
 		int position = res.getPosition();
 		String[] tokens = recordString.getValue().split("\\n");
 		int offset = 0;
@@ -296,7 +280,7 @@ public class Validator {
             logSerializationError(recordStringFromRecord, position);
 			return null;
 		}
-        return result.record().ACCESSION();
+        return result.record().getAccession();
 	}
 
 	/**
@@ -340,7 +324,7 @@ public class Validator {
 		return new ArrayList<>(uniqueAccessions);
 	}
 
-	public record ParseResult(Path filename, String content, Record record) {
+	public record ParseResult(Path filename, String content, AbstractRecord record) {
 	}
 
 

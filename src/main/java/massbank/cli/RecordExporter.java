@@ -20,6 +20,12 @@
  ******************************************************************************/
 package massbank.cli;
 
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import massbank.AbstractRecord;
+import massbank.DeprecatedRecord;
 import massbank.ProjectPropertiesLoader;
 import massbank.Record;
 import massbank.RecordParser;
@@ -32,6 +38,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 
@@ -70,7 +78,7 @@ public class RecordExporter {
 		}
 
 		RecordParser recordparser = new RecordParser(new HashSet<>());
-		List<Record> records =recordFiles.parallelStream()
+		List<AbstractRecord> records = recordFiles.parallelStream()
 			.map(Validator::readFile)
 			.filter(Objects::nonNull)
 			.map(recordString -> Validator.parseRecord(recordString, recordparser))
@@ -79,25 +87,52 @@ public class RecordExporter {
 
         File outfile = new File(cmd.getOptionValue("o"));
 		String format = cmd.getOptionValue("f");
+		List<Record> activeRecords = records.stream().filter(Record.class::isInstance).map(Record.class::cast).toList();
 
         switch (format) {
             case "RIKEN_MSP":
-                RecordToRIKEN_MSP.recordsToRIKEN_MSP(outfile, records);
+                RecordToRIKEN_MSP.recordsToRIKEN_MSP(outfile, activeRecords);
                 break;
             case "NIST_MSP":
-                RecordToNIST_MSP.recordsToNIST_MSP(outfile, records);
+                RecordToNIST_MSP.recordsToNIST_MSP(outfile, activeRecords);
                 break;
             case "json":
-                RecordToJson.recordsToJson(outfile, records);
+                if (records.size() == activeRecords.size()) {
+                    RecordToJson.recordsToJson(outfile, activeRecords);
+                } else {
+                    writeJsonWithDeprecatedRecords(outfile.toPath(), records);
+                }
                 break;
             case "jsonld":
-                RecordToJsonLD.recordsToJson(outfile, records);
+                RecordToJsonLD.recordsToJson(outfile, activeRecords);
                 break;
             default:
                 logger.error("This code should not run.");
                 System.exit(1);
         }
 
+    }
+
+    private static void writeJsonWithDeprecatedRecords(Path output, List<AbstractRecord> records) {
+        JsonArray json = new JsonArray();
+        for (AbstractRecord record : records) {
+            if (record instanceof DeprecatedRecord deprecated) {
+                JsonObject entry = new JsonObject();
+                entry.addProperty("ACCESSION", deprecated.getAccession());
+                entry.addProperty("isDeprecated", true);
+                entry.addProperty("DEPRECATED", deprecated.getDeprecated());
+                entry.addProperty("DEPRECATED_CONTENT", deprecated.getDeprecatedContent());
+                json.add(entry);
+            } else if (record instanceof Record active) {
+                json.add(JsonParser.parseString(RecordToJson.convert(active)));
+            }
+        }
+        try (var writer = Files.newBufferedWriter(output)) {
+            new GsonBuilder().setPrettyPrinting().create().toJson(json, writer);
+        } catch (IOException e) {
+            logger.error("Error writing JSON to {}", output, e);
+            System.exit(1);
+        }
     }
 
     private static CommandLine parseCommandLine(String[] arguments) {

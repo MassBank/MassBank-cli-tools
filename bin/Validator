@@ -4,4 +4,4 @@ SCRIPT_NAME=$(basename "$0")
 JAR_NAME="${SCRIPT_NAME%.*}.jar"
 JAR_FILE="$(dirname "$0")/../lib/$JAR_NAME"
 
-java -jar "$JAR_FILE" "$@"
+java --enable-native-access=ALL-UNNAMED -jar "$JAR_FILE" "$@"
