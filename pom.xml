@@ -6,7 +6,7 @@
 
     <groupId>io.github.massbank</groupId>
     <artifactId>massbank-cli-tools</artifactId>
-    <version>1.4</version>
+    <version>1.5-SNAPSHOT</version>
 
     <properties>
         <maven.compiler.release>25</maven.compiler.release>
