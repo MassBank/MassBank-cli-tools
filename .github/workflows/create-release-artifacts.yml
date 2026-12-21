@@ -40,6 +40,6 @@ jobs:
           zip -r "MassBank-cli-tools-$VERSION.zip" "MassBank-cli-tools"
 
       - name: Upload release asset
-        uses: softprops/action-gh-release@v3.0.5
+        uses: softprops/action-gh-release@v3.0.6
         with:
           files: MassBank-cli-tools-${{ github.event.release.tag_name }}.zip
